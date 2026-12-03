@@ -16,6 +16,7 @@
 package com.jagrosh.discordipc.entities;
 
 import java.time.OffsetDateTime;
+import java.util.Objects;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -43,11 +44,26 @@ public class RichPresence
     private final String joinSecret;
     private final String spectateSecret;
     private final boolean instance;
+    private final String buttonLabel1;
+    private final String buttonUrl1;
+    private final String buttonLabel2;
+    private final String buttonUrl2;
     
     public RichPresence(String state, String details, OffsetDateTime startTimestamp, OffsetDateTime endTimestamp, 
             String largeImageKey, String largeImageText, String smallImageKey, String smallImageText, 
             String partyId, int partySize, int partyMax, String matchSecret, String joinSecret, 
             String spectateSecret, boolean instance)
+    {
+        this(state, details, startTimestamp, endTimestamp, largeImageKey, largeImageText, smallImageKey,
+                smallImageText, partyId, partySize, partyMax, matchSecret, joinSecret, spectateSecret,
+                instance, null, null, null, null);
+    }
+
+    public RichPresence(String state, String details, OffsetDateTime startTimestamp, OffsetDateTime endTimestamp, 
+            String largeImageKey, String largeImageText, String smallImageKey, String smallImageText, 
+            String partyId, int partySize, int partyMax, String matchSecret, String joinSecret, 
+            String spectateSecret, boolean instance, String buttonLabel1, String buttonUrl1,
+            String buttonLabel2, String buttonUrl2)
     {
         this.state = state;
         this.details = details;
@@ -64,6 +80,10 @@ public class RichPresence
         this.joinSecret = joinSecret;
         this.spectateSecret = spectateSecret;
         this.instance = instance;
+        this.buttonLabel1 = buttonLabel1;
+        this.buttonUrl1 = buttonUrl1;
+        this.buttonLabel2 = buttonLabel2;
+        this.buttonUrl2 = buttonUrl2;
     }
 
     /**
@@ -77,25 +97,93 @@ public class RichPresence
      */
     public JSONObject toJson()
     {
-        return new JSONObject()
+        JSONObject timestamps = new JSONObject()
+                .put("start", startTimestamp == null ? null : startTimestamp.toEpochSecond())
+                .put("end", endTimestamp == null ? null : endTimestamp.toEpochSecond());
+
+        JSONObject assets = new JSONObject()
+                .put("large_image", largeImageKey)
+                .put("large_text", largeImageText)
+                .put("small_image", smallImageKey)
+                .put("small_text", smallImageText);
+
+        JSONObject secrets = new JSONObject()
+                .put("join", joinSecret)
+                .put("spectate", spectateSecret)
+                .put("match", matchSecret);
+
+        JSONArray buttons = new JSONArray();
+        if(buttonLabel1 != null && buttonUrl1 != null)
+        {
+            buttons.put(new JSONObject()
+                    .put("label", buttonLabel1)
+                    .put("url", buttonUrl1));
+        }
+        if(buttonLabel2 != null && buttonUrl2 != null)
+        {
+            buttons.put(new JSONObject()
+                    .put("label", buttonLabel2)
+                    .put("url", buttonUrl2));
+        }
+
+        JSONObject payload = new JSONObject()
                 .put("state", state)
                 .put("details", details)
-                .put("timestamps", new JSONObject()
-                        .put("start", startTimestamp==null ? null : startTimestamp.toEpochSecond())
-                        .put("end", endTimestamp==null ? null : endTimestamp.toEpochSecond()))
-                .put("assets", new JSONObject()
-                        .put("large_image", largeImageKey)
-                        .put("large_text", largeImageText)
-                        .put("small_image", smallImageKey)
-                        .put("small_text", smallImageText))
-                .put("party", partyId==null ? null : new JSONObject()
+                .put("party", partyId == null ? null : new JSONObject()
                         .put("id", partyId)
                         .put("size", new JSONArray().put(partySize).put(partyMax)))
-                .put("secrets", new JSONObject()
-                        .put("join", joinSecret)
-                        .put("spectate", spectateSecret)
-                        .put("match", matchSecret))
                 .put("instance", instance);
+
+        if(timestamps.length() > 0)
+            payload.put("timestamps", timestamps);
+
+        if(assets.length() > 0)
+            payload.put("assets", assets);
+
+        if(buttons.length() > 0)
+            payload.put("buttons", buttons);
+        else if(secrets.length() > 0)
+            payload.put("secrets", secrets);
+
+        return payload;
+    }
+
+    @Override
+    public boolean equals(Object o)
+    {
+        if(!(o instanceof RichPresence))
+            return false;
+        RichPresence other = (RichPresence) o;
+        return this == other || (
+                Objects.equals(state, other.state) &&
+                Objects.equals(details, other.details) &&
+                Objects.equals(startTimestamp, other.startTimestamp) &&
+                Objects.equals(endTimestamp, other.endTimestamp) &&
+                Objects.equals(largeImageKey, other.largeImageKey) &&
+                Objects.equals(largeImageText, other.largeImageText) &&
+                Objects.equals(smallImageKey, other.smallImageKey) &&
+                Objects.equals(smallImageText, other.smallImageText) &&
+                Objects.equals(partyId, other.partyId) &&
+                partySize == other.partySize &&
+                partyMax == other.partyMax &&
+                Objects.equals(matchSecret, other.matchSecret) &&
+                Objects.equals(joinSecret, other.joinSecret) &&
+                Objects.equals(spectateSecret, other.spectateSecret) &&
+                instance == other.instance &&
+                Objects.equals(buttonLabel1, other.buttonLabel1) &&
+                Objects.equals(buttonUrl1, other.buttonUrl1) &&
+                Objects.equals(buttonLabel2, other.buttonLabel2) &&
+                Objects.equals(buttonUrl2, other.buttonUrl2)
+        );
+    }
+
+    @Override
+    public int hashCode()
+    {
+        return Objects.hash(state, details, startTimestamp, endTimestamp,
+                largeImageKey, largeImageText, smallImageKey, smallImageText,
+                partyId, partySize, partyMax, matchSecret, joinSecret, spectateSecret,
+                instance, buttonLabel1, buttonUrl1, buttonLabel2, buttonUrl2);
     }
 
     /**
@@ -121,6 +209,10 @@ public class RichPresence
         private String joinSecret;
         private String spectateSecret;
         private boolean instance;
+        private String buttonLabel1;
+        private String buttonUrl1;
+        private String buttonLabel2;
+        private String buttonUrl2;
 
         /**
          * Builds the {@link RichPresence} from the current state of this builder.
@@ -132,7 +224,7 @@ public class RichPresence
             return new RichPresence(state, details, startTimestamp, endTimestamp, 
                     largeImageKey, largeImageText, smallImageKey, smallImageText, 
                     partyId, partySize, partyMax, matchSecret, joinSecret, 
-                    spectateSecret, instance);
+                    spectateSecret, instance, buttonLabel1, buttonUrl1, buttonLabel2, buttonUrl2);
         }
 
         /**
@@ -312,6 +404,42 @@ public class RichPresence
         public Builder setSpectateSecret(String spectateSecret)
         {
             this.spectateSecret = spectateSecret;
+            return this;
+        }
+
+        /**
+         * Sets the first button's label and URL.
+         * Labels longer than 32 characters are truncated.
+         *
+         * @param label The button's label.
+         * @param url The button's URL.
+         *
+         * @return This Builder.
+         */
+        public Builder setButton1(String label, String url)
+        {
+            if(label != null && label.length() > 32)
+                label = label.substring(0, 32);
+            this.buttonLabel1 = label;
+            this.buttonUrl1 = url;
+            return this;
+        }
+
+        /**
+         * Sets the second button's label and URL.
+         * Labels longer than 32 characters are truncated.
+         *
+         * @param label The button's label.
+         * @param url The button's URL.
+         *
+         * @return This Builder.
+         */
+        public Builder setButton2(String label, String url)
+        {
+            if(label != null && label.length() > 32)
+                label = label.substring(0, 32);
+            this.buttonLabel2 = label;
+            this.buttonUrl2 = url;
             return this;
         }
 

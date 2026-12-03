@@ -400,7 +400,7 @@ public final class IPCClient implements Closeable
                                     JSONObject u = data.getJSONObject("user");
                                     User user = new User(
                                         u.getString("username"),
-                                        u.getString("discriminator"),
+                                        u.optString("discriminator", "0"),
                                         Long.parseLong(u.getString("id")),
                                         u.optString("avatar", null)
                                     );
@@ -420,10 +420,13 @@ public final class IPCClient implements Closeable
             }
             catch(IOException | JSONException ex)
             {
-                if(ex instanceof IOException)
-                    LOGGER.error("Reading thread encountered an IOException", ex);
-                else
-                    LOGGER.error("Reading thread encountered an JSONException", ex);
+                if(pipe.getStatus() != PipeStatus.CLOSED && pipe.getStatus() != PipeStatus.DISCONNECTED)
+                {
+                    if(ex instanceof IOException)
+                        LOGGER.error("Reading thread encountered an IOException", ex);
+                    else
+                        LOGGER.error("Reading thread encountered an JSONException", ex);
+                }
 
                 pipe.setStatus(PipeStatus.DISCONNECTED);
                 if(listener != null)
@@ -432,6 +435,7 @@ public final class IPCClient implements Closeable
         });
 
         LOGGER.debug("Starting IPCClient reading thread!");
+        readThread.setName("IPCClient-ReadThread");
         readThread.start();
     }
     

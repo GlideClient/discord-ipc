@@ -107,6 +107,7 @@ public class UnixPipe extends Pipe
     public void close() throws IOException
     {
         LOGGER.debug("Closing IPC pipe...");
+        status = PipeStatus.CLOSING;
         send(Packet.OpCode.CLOSE, new JSONObject(), null);
         status = PipeStatus.CLOSED;
         socket.close();

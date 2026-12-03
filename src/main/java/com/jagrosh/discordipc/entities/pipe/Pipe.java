@@ -35,6 +35,8 @@ public abstract class Pipe {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(Pipe.class);
     private static final int VERSION = 1;
+    private static final boolean IS_ON_WINDOWS = System.getProperty("os.name").toLowerCase().contains("win");
+    private static final String[] UNIX_SUBPATHS = {"", "/app/com.discordapp.Discord", "/snap.discord"};
     volatile PipeStatus status = PipeStatus.CONNECTING;
     IPCListener listener;
     private DiscordBuild build;
@@ -58,47 +60,56 @@ public abstract class Pipe {
 
         // store some files so we can get the preferred client
         Pipe[] open = new Pipe[DiscordBuild.values().length];
+        String[] subpaths = IS_ON_WINDOWS ? new String[]{""} : UNIX_SUBPATHS;
+        pipeSearch:
         for(int i = 0; i < 10; i++)
         {
-            try
+            for(String subpath : subpaths)
             {
-                String location = getPipeLocation(i);
-                LOGGER.debug(String.format("Searching for IPC: %s", location));
-                pipe = createPipe(ipcClient, callbacks, location);
-
-                pipe.send(Packet.OpCode.HANDSHAKE, new JSONObject().put("v", VERSION).put("client_id", Long.toString(clientId)), null);
-
-                Packet p = pipe.read(); // this is a valid client at this point
-
-                JSONObject json = p.getJson();
-                JSONObject data = json != null ? json.optJSONObject("data") : null;
-                JSONObject config = data != null ? data.optJSONObject("config") : null;
-                String apiEndpoint = config != null ? config.optString("api_endpoint", null) : null;
-                pipe.build = DiscordBuild.from(apiEndpoint);
-
-                LOGGER.debug(String.format("Found a valid client (%s) with packet: %s", pipe.build.name(), p.toString()));
-                // we're done if we found our first choice
-                if(pipe.build == preferredOrder[0] || DiscordBuild.ANY == preferredOrder[0])
+                try
                 {
-                    LOGGER.info(String.format("Found preferred client: %s", pipe.build.name()));
-                    break;
+                    String location = getPipeLocation(i, subpath);
+                    LOGGER.debug(String.format("Searching for IPC: %s", location));
+                    pipe = createPipe(ipcClient, callbacks, location);
+
+                    pipe.send(Packet.OpCode.HANDSHAKE, new JSONObject().put("v", VERSION).put("client_id", Long.toString(clientId)), null);
+
+                    Packet p = pipe.read(); // this is a valid client at this point
+
+                    JSONObject json = p.getJson();
+                    JSONObject data = json != null ? json.optJSONObject("data") : null;
+                    if(data == null)
+                    {
+                        throw new IOException("Discord IPC handshake returned null data for pipe " + i);
+                    }
+                    JSONObject config = data.optJSONObject("config");
+                    String apiEndpoint = config != null ? config.optString("api_endpoint", null) : null;
+                    pipe.build = DiscordBuild.from(apiEndpoint);
+
+                    LOGGER.debug(String.format("Found a valid client (%s) with packet: %s", pipe.build.name(), p.toString()));
+                    // we're done if we found our first choice
+                    if(pipe.build == preferredOrder[0] || DiscordBuild.ANY == preferredOrder[0])
+                    {
+                        LOGGER.info(String.format("Found preferred client: %s", pipe.build.name()));
+                        break pipeSearch;
+                    }
+
+                    open[pipe.build.ordinal()] = pipe; // didn't find first choice yet, so store what we have
+                    open[DiscordBuild.ANY.ordinal()] = pipe; // also store in 'any' for use later
+
+                    pipe.build = null;
+                    pipe = null;
                 }
-
-                open[pipe.build.ordinal()] = pipe; // didn't find first choice yet, so store what we have
-                open[DiscordBuild.ANY.ordinal()] = pipe; // also store in 'any' for use later
-
-                pipe.build = null;
-                pipe = null;
-            }
-            catch(Exception ex)
-            {
-                if(pipe != null)
+                catch(Exception ex)
                 {
-                    try {
-                        pipe.close();
-                    } catch(Exception ignored) {}
+                    if(pipe != null)
+                    {
+                        try {
+                            pipe.close();
+                        } catch(Exception ignored) {}
+                    }
+                    pipe = null;
                 }
-                pipe = null;
             }
         }
 
@@ -261,10 +272,10 @@ public abstract class Pipe {
      *
      * @return The IPC location.
      */
-    private static String getPipeLocation(int i)
+    private static String getPipeLocation(int i, String unixSubpath)
     {
-        if(System.getProperty("os.name").contains("Win"))
-            return "\\\\?\\pipe\\discord-ipc-"+i;
+        if(IS_ON_WINDOWS)
+            return "\\\\.\\pipe\\discord-ipc-"+i;
         String tmppath = null;
         for(String str : unixPaths)
         {
@@ -274,6 +285,6 @@ public abstract class Pipe {
         }
         if(tmppath == null)
             tmppath = "/tmp";
-        return tmppath+"/discord-ipc-"+i;
+        return tmppath + unixSubpath + "/discord-ipc-" + i;
     }
 }

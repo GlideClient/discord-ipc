@@ -54,11 +54,26 @@ public class WindowsPipe extends Pipe
 
     @Override
     public Packet read() throws IOException, JSONException {
-        while(file.length() == 0 && status == PipeStatus.CONNECTED)
+        if(status==PipeStatus.DISCONNECTED)
+            throw new IOException("Disconnected!");
+
+        if(status==PipeStatus.CLOSED)
+            return new Packet(Packet.OpCode.CLOSE, null);
+
+        try
         {
-            try {
-                Thread.sleep(50);
-            } catch(InterruptedException ignored) {}
+            while((status == PipeStatus.CONNECTED || status == PipeStatus.CLOSING) && file.length() == 0)
+            {
+                try {
+                    Thread.sleep(50);
+                } catch(InterruptedException ignored) {}
+            }
+        }
+        catch(IOException ex)
+        {
+            if(status == PipeStatus.CLOSED)
+                return new Packet(Packet.OpCode.CLOSE, null);
+            throw ex;
         }
 
         if(status==PipeStatus.DISCONNECTED)
@@ -67,11 +82,21 @@ public class WindowsPipe extends Pipe
         if(status==PipeStatus.CLOSED)
             return new Packet(Packet.OpCode.CLOSE, null);
 
-        Packet.OpCode op = Packet.OpCode.values()[Integer.reverseBytes(file.readInt())];
-        int len = Integer.reverseBytes(file.readInt());
-        byte[] d = new byte[len];
-
-        file.readFully(d);
+        Packet.OpCode op;
+        byte[] d;
+        try
+        {
+            op = Packet.OpCode.values()[Integer.reverseBytes(file.readInt())];
+            int len = Integer.reverseBytes(file.readInt());
+            d = new byte[len];
+            file.readFully(d);
+        }
+        catch(IOException ex)
+        {
+            if(status == PipeStatus.CLOSED)
+                return new Packet(Packet.OpCode.CLOSE, null);
+            throw ex;
+        }
         Packet p = new Packet(op, new JSONObject(new String(d, StandardCharsets.UTF_8)));
         LOGGER.debug(String.format("Received packet: %s", p.toString()));
         if(listener != null)
@@ -82,6 +107,7 @@ public class WindowsPipe extends Pipe
     @Override
     public void close() throws IOException {
         LOGGER.debug("Closing IPC pipe...");
+        status = PipeStatus.CLOSING;
         send(Packet.OpCode.CLOSE, new JSONObject(), null);
         status = PipeStatus.CLOSED;
         file.close();

@@ -24,17 +24,17 @@ public enum DiscordBuild
     /**
      * Constant for the current Discord Canary release.
      */
-    CANARY("//canary.discordapp.com/api"),
+    CANARY("//canary.discord.com/api", "//canary.discordapp.com/api"),
 
     /**
      * Constant for the current Discord Public Test Build or PTB release.
      */
-    PTB("//ptb.discordapp.com/api"),
+    PTB("//ptb.discord.com/api", "//ptb.discordapp.com/api"),
 
     /**
      * Constant for the current stable Discord release.
      */
-    STABLE("//discordapp.com/api"),
+    STABLE("//discord.com/api", "//discordapp.com/api"),
 
     /**
      * 'Wildcard' build constant used in {@link com.jagrosh.discordipc.IPCClient#connect(DiscordBuild...)
@@ -45,16 +45,11 @@ public enum DiscordBuild
      */
     ANY;
 
-    private final String endpoint;
+    private final String[] endpoints;
 
-    DiscordBuild(String endpoint)
+    DiscordBuild(String... endpoints)
     {
-        this.endpoint = endpoint;
-    }
-
-    DiscordBuild()
-    {
-        this(null);
+        this.endpoints = endpoints;
     }
 
     /**
@@ -69,11 +64,14 @@ public enum DiscordBuild
      */
     public static DiscordBuild from(String endpoint)
     {
+        if(endpoint == null)
+            return ANY;
         for(DiscordBuild value : values())
         {
-            if(value.endpoint != null && value.endpoint.equals(endpoint))
+            for(String ep : value.endpoints)
             {
-                return value;
+                if(ep.equals(endpoint))
+                    return value;
             }
         }
         return ANY;
