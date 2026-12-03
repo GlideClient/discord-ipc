@@ -27,6 +27,7 @@ import org.slf4j.LoggerFactory;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 
 public class WindowsPipe extends Pipe
@@ -71,7 +72,7 @@ public class WindowsPipe extends Pipe
         byte[] d = new byte[len];
 
         file.readFully(d);
-        Packet p = new Packet(op, new JSONObject(new String(d)));
+        Packet p = new Packet(op, new JSONObject(new String(d, StandardCharsets.UTF_8)));
         LOGGER.debug(String.format("Received packet: %s", p.toString()));
         if(listener != null)
             listener.onPacketReceived(ipcClient, p);

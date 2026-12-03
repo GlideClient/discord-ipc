@@ -35,7 +35,7 @@ public abstract class Pipe {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(Pipe.class);
     private static final int VERSION = 1;
-    PipeStatus status = PipeStatus.CONNECTING;
+    volatile PipeStatus status = PipeStatus.CONNECTING;
     IPCListener listener;
     private DiscordBuild build;
     final IPCClient ipcClient;
@@ -70,9 +70,11 @@ public abstract class Pipe {
 
                 Packet p = pipe.read(); // this is a valid client at this point
 
-                pipe.build = DiscordBuild.from(p.getJson().getJSONObject("data")
-                        .getJSONObject("config")
-                        .getString("api_endpoint"));
+                JSONObject json = p.getJson();
+                JSONObject data = json != null ? json.optJSONObject("data") : null;
+                JSONObject config = data != null ? data.optJSONObject("config") : null;
+                String apiEndpoint = config != null ? config.optString("api_endpoint", null) : null;
+                pipe.build = DiscordBuild.from(apiEndpoint);
 
                 LOGGER.debug(String.format("Found a valid client (%s) with packet: %s", pipe.build.name(), p.toString()));
                 // we're done if we found our first choice
@@ -88,8 +90,14 @@ public abstract class Pipe {
                 pipe.build = null;
                 pipe = null;
             }
-            catch(IOException | JSONException ex)
+            catch(Exception ex)
             {
+                if(pipe != null)
+                {
+                    try {
+                        pipe.close();
+                    } catch(Exception ignored) {}
+                }
                 pipe = null;
             }
         }
@@ -137,7 +145,7 @@ public abstract class Pipe {
             {
                 try {
                     open[i].close();
-                } catch(IOException ex) {
+                } catch(Exception ex) {
                     // This isn't really important to applications and better
                     // as debug info
                     LOGGER.debug("Failed to close an open IPC pipe!", ex);
@@ -157,7 +165,7 @@ public abstract class Pipe {
         {
             return new WindowsPipe(ipcClient, callbacks, location);
         }
-        else if (osName.contains("linux") || osName.contains("mac"))
+        else
         {
             try {
                 return new UnixPipe(ipcClient, callbacks, location);
@@ -166,10 +174,6 @@ public abstract class Pipe {
             {
                 throw new RuntimeException(e);
             }
-        }
-        else
-        {
-            throw new RuntimeException("Unsupported OS: " + osName);
         }
     }
 

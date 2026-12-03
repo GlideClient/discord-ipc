@@ -29,3 +29,6 @@ hs_err_pid*
 # Testing
 /src/test/
 /target/
+
+# Mac os being aids
+.DS_Store
