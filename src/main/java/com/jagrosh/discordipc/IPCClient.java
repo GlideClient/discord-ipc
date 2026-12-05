@@ -20,6 +20,7 @@ import com.jagrosh.discordipc.entities.Packet.OpCode;
 import com.jagrosh.discordipc.entities.pipe.Pipe;
 import com.jagrosh.discordipc.entities.pipe.PipeStatus;
 import com.jagrosh.discordipc.exceptions.NoDiscordClientException;
+import com.jagrosh.discordipc.impl.Backoff;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.slf4j.Logger;
@@ -28,7 +29,16 @@ import org.slf4j.LoggerFactory;
 import java.io.Closeable;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
-import java.util.HashMap;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Represents a Discord IPC Client that can send and receive
@@ -36,7 +46,7 @@ import java.util.HashMap;
  *
  * The ID provided should be the <b>client ID of the particular
  * application providing Rich Presence</b>, which can be found
- * <a href=https://discordapp.com/developers/applications/me>here</a>.<p>
+ * <a href="https://discord.com/developers/applications/me">here</a>.<p>
  *
  * When initially created using {@link #IPCClient(long)} the client will
  * be inactive awaiting a call to {@link #connect(DiscordBuild...)}.<br>
@@ -56,8 +66,28 @@ import java.util.HashMap;
 public final class IPCClient implements Closeable
 {
     private static final Logger LOGGER = LoggerFactory.getLogger(IPCClient.class);
+    // Discord enforces a rate limit of 5 SET_ACTIVITY updates per 20 seconds.
+    private static final int MAX_PRESENCE_UPDATES = 5;
+    private static final long PRESENCE_WINDOW_MS = 20_000L;
+    private static final ThreadFactory DEFAULT_THREAD_FACTORY = r -> {
+        Thread thread = new Thread(r, "IPCClient-ReadThread");
+        thread.setDaemon(true);
+        return thread;
+    };
     private final long clientId;
-    private final HashMap<String,Callback> callbacks = new HashMap<>();
+    private final ThreadFactory threadFactory;
+    private final Map<String,Callback> callbacks = new ConcurrentHashMap<>();
+    private final Backoff reconnectBackoff = new Backoff(500L, 60_000L);
+    private final Object presenceLock = new Object();
+    private final Deque<Long> presenceSendTimestamps = new ArrayDeque<>(MAX_PRESENCE_UPDATES);
+    private ScheduledExecutorService presenceScheduler = null;
+    private ScheduledFuture<?> pendingFlushTask = null;
+    private boolean hasSentPresence = false;
+    private RichPresence lastSentPresence = null;
+    private boolean hasPendingPresence = false;
+    private RichPresence pendingPresence = null;
+    private Callback pendingCallback = null;
+    private volatile long nextReconnectTime = 0L;
     private volatile Pipe pipe;
     private IPCListener listener = null;
     private Thread readThread = null;
@@ -67,11 +97,25 @@ public final class IPCClient implements Closeable
      * This is initially unconnected to Discord.
      *
      * @param clientId The Rich Presence application's client ID, which can be found
-     *                 <a href=https://discordapp.com/developers/applications/me>here</a>
+     *                 <a href="https://discord.com/developers/applications/me">here</a>
      */
     public IPCClient(long clientId)
     {
+        this(clientId, DEFAULT_THREAD_FACTORY);
+    }
+
+    /**
+     * Constructs a new IPCClient using the provided {@code clientId} and {@code threadFactory}.<br>
+     * This is initially unconnected to Discord.
+     *
+     * @param clientId The Rich Presence application's client ID, which can be found
+     *                 <a href="https://discord.com/developers/applications/me">here</a>
+     * @param threadFactory The {@link ThreadFactory} used to create the reading thread, or {@code null} for the default daemon thread factory.
+     */
+    public IPCClient(long clientId, ThreadFactory threadFactory)
+    {
         this.clientId = clientId;
+        this.threadFactory = threadFactory != null ? threadFactory : DEFAULT_THREAD_FACTORY;
     }
     
     /**
@@ -98,7 +142,41 @@ public final class IPCClient implements Closeable
      * Opens the connection between the IPCClient and Discord.<p>
      *
      * <b>This must be called before any data is exchanged between the
-     * IPCClient and Discord.</b>
+     * IPCClient and Discord.</b><p>
+     *
+     * After a failed connection attempt or unexpected disconnect, exponential backoff
+     * is enforced between retries. If called before the backoff window elapses, a
+     * {@link NoDiscordClientException} is thrown indicating when the next attempt is allowed.
+     * Use {@link #forceConnect(DiscordBuild...)} to bypass backoff and attempt immediately.
+     *
+     * @param preferredOrder the priority order of client builds to connect to
+     *
+     * @throws IllegalStateException
+     *         There is an open connection on this IPCClient.
+     * @throws NoDiscordClientException
+     *         No client of the provided {@link DiscordBuild build type}(s) was found,
+     *         or reconnect backoff is currently active.
+     */
+    public void connect(DiscordBuild... preferredOrder) throws NoDiscordClientException
+    {
+        checkConnected(false);
+
+        long now = System.currentTimeMillis();
+        long waitUntil = nextReconnectTime;
+        if(waitUntil > now)
+        {
+            long remainingMs = waitUntil - now;
+            throw new NoDiscordClientException(
+                    "Reconnect backoff active; next connection attempt allowed in " + remainingMs +
+                    "ms. Call forceConnect() to retry immediately.");
+        }
+
+        connectInternal(preferredOrder);
+    }
+
+    /**
+     * Forces an immediate connection attempt to Discord, resetting and ignoring any
+     * active reconnect backoff.
      *
      * @param preferredOrder the priority order of client builds to connect to
      *
@@ -107,13 +185,43 @@ public final class IPCClient implements Closeable
      * @throws NoDiscordClientException
      *         No client of the provided {@link DiscordBuild build type}(s) was found.
      */
-    public void connect(DiscordBuild... preferredOrder) throws NoDiscordClientException
+    public void forceConnect(DiscordBuild... preferredOrder) throws NoDiscordClientException
     {
         checkConnected(false);
+        reconnectBackoff.reset();
+        nextReconnectTime = 0L;
+        connectInternal(preferredOrder);
+    }
+
+    /**
+     * Gets the epoch timestamp (in milliseconds) after which {@link #connect(DiscordBuild...)}
+     * will next attempt to connect, or {@code 0} if no backoff is active.
+     *
+     * @return The next allowed reconnect timestamp in epoch milliseconds, or {@code 0}.
+     */
+    public long getNextReconnectTime()
+    {
+        return nextReconnectTime;
+    }
+
+    private void connectInternal(DiscordBuild... preferredOrder) throws NoDiscordClientException
+    {
         callbacks.clear();
+        clearPresenceState(false);
         pipe = null;
 
-        pipe = Pipe.openPipe(this, clientId, callbacks, preferredOrder);
+        try
+        {
+            pipe = Pipe.openPipe(this, clientId, callbacks, preferredOrder);
+        }
+        catch(NoDiscordClientException ex)
+        {
+            nextReconnectTime = System.currentTimeMillis() + reconnectBackoff.nextDelay();
+            throw ex;
+        }
+
+        reconnectBackoff.reset();
+        nextReconnectTime = 0L;
 
         LOGGER.debug("Client is now connected and ready!");
         if(listener != null)
@@ -150,7 +258,12 @@ public final class IPCClient implements Closeable
      * a Rich Presence in the Discord client.<p>
      *
      * Sending this again will overwrite the last provided
-     * {@link RichPresence}.
+     * {@link RichPresence}. Identical consecutive updates are skipped.<p>
+     *
+     * Discord enforces a rate limit of 5 activity updates per 20 seconds. If called
+     * more frequently, the latest update is cached (replacing any previously cached
+     * update) and sent automatically once the rate-limit window allows, provided it
+     * still differs from the last sent presence.
      *
      * @param presence The {@link RichPresence} to send.
      * @param callback A {@link Callback} to handle success or error
@@ -164,12 +277,148 @@ public final class IPCClient implements Closeable
     public void sendRichPresence(RichPresence presence, Callback callback)
     {
         checkConnected(true);
+        synchronized(presenceLock)
+        {
+            long now = System.currentTimeMillis();
+            prunePresenceTimestamps(now);
+
+            // If this matches what Discord already has, skip sending and cancel any obsolete pending update.
+            if(hasSentPresence && Objects.equals(lastSentPresence, presence))
+            {
+                cancelPendingPresenceLocked();
+                LOGGER.debug("Skipping RichPresence update (unchanged).");
+                return;
+            }
+
+            if(presenceSendTimestamps.size() < MAX_PRESENCE_UPDATES)
+            {
+                cancelPendingPresenceLocked();
+                dispatchRichPresenceLocked(presence, callback, now);
+            }
+            else
+            {
+                // Rate-limited: coalesce by replacing any previously cached pending presence.
+                pendingPresence = presence;
+                pendingCallback = callback;
+                hasPendingPresence = true;
+                if(pendingFlushTask == null || pendingFlushTask.isDone())
+                {
+                    long oldest = presenceSendTimestamps.peekFirst();
+                    long delayMs = Math.max(1L, (oldest + PRESENCE_WINDOW_MS) - now);
+                    LOGGER.debug("Rate-limiting RichPresence update; cached for flush in {}ms.", delayMs);
+                    schedulePresenceFlushLocked(delayMs);
+                }
+                else
+                {
+                    LOGGER.debug("Rate-limiting RichPresence update; replaced previously cached pending update.");
+                }
+            }
+        }
+    }
+
+    private void prunePresenceTimestamps(long now)
+    {
+        while(!presenceSendTimestamps.isEmpty() && now - presenceSendTimestamps.peekFirst() >= PRESENCE_WINDOW_MS)
+        {
+            presenceSendTimestamps.removeFirst();
+        }
+    }
+
+    private void dispatchRichPresenceLocked(RichPresence presence, Callback callback, long now)
+    {
+        Pipe activePipe = pipe;
+        if(activePipe == null || activePipe.getStatus() != PipeStatus.CONNECTED)
+            return;
+
+        presenceSendTimestamps.addLast(now);
+        lastSentPresence = presence;
+        hasSentPresence = true;
+
         LOGGER.debug("Sending RichPresence to discord: "+(presence == null ? null : presence.toJson().toString()));
-        pipe.send(OpCode.FRAME, new JSONObject()
+        activePipe.send(OpCode.FRAME, new JSONObject()
                             .put("cmd","SET_ACTIVITY")
                             .put("args", new JSONObject()
                                         .put("pid",getPID())
                                         .put("activity",presence == null ? null : presence.toJson())), callback);
+    }
+
+    private void schedulePresenceFlushLocked(long delayMs)
+    {
+        if(presenceScheduler == null || presenceScheduler.isShutdown())
+        {
+            presenceScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "IPCClient-PresenceThrottle");
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+        pendingFlushTask = presenceScheduler.schedule(this::flushPendingPresence, delayMs, TimeUnit.MILLISECONDS);
+    }
+
+    private void flushPendingPresence()
+    {
+        synchronized(presenceLock)
+        {
+            pendingFlushTask = null;
+            if(!hasPendingPresence)
+                return;
+
+            Pipe activePipe = pipe;
+            if(activePipe == null || activePipe.getStatus() != PipeStatus.CONNECTED)
+            {
+                cancelPendingPresenceLocked();
+                return;
+            }
+
+            long now = System.currentTimeMillis();
+            prunePresenceTimestamps(now);
+
+            if(presenceSendTimestamps.size() >= MAX_PRESENCE_UPDATES)
+            {
+                long oldest = presenceSendTimestamps.peekFirst();
+                long delayMs = Math.max(1L, (oldest + PRESENCE_WINDOW_MS) - now);
+                schedulePresenceFlushLocked(delayMs);
+                return;
+            }
+
+            RichPresence toSend = pendingPresence;
+            Callback cb = pendingCallback;
+            hasPendingPresence = false;
+            pendingPresence = null;
+            pendingCallback = null;
+
+            if(hasSentPresence && Objects.equals(lastSentPresence, toSend))
+                return;
+
+            dispatchRichPresenceLocked(toSend, cb, now);
+        }
+    }
+
+    private void cancelPendingPresenceLocked()
+    {
+        hasPendingPresence = false;
+        pendingPresence = null;
+        pendingCallback = null;
+        if(pendingFlushTask != null)
+        {
+            pendingFlushTask.cancel(false);
+            pendingFlushTask = null;
+        }
+    }
+
+    private void clearPresenceState(boolean shutdownScheduler)
+    {
+        synchronized(presenceLock)
+        {
+            cancelPendingPresenceLocked();
+            hasSentPresence = false;
+            lastSentPresence = null;
+            if(shutdownScheduler && presenceScheduler != null)
+            {
+                presenceScheduler.shutdownNow();
+                presenceScheduler = null;
+            }
+        }
     }
 
     /**
@@ -218,6 +467,48 @@ public final class IPCClient implements Closeable
     }
 
     /**
+     * Responds to an incoming {@link Event#ACTIVITY_JOIN_REQUEST} from the specified {@link User}.
+     *
+     * @param user The {@link User} who requested to join.
+     * @param accept {@code true} to accept ({@code SEND_ACTIVITY_JOIN_INVITE}),
+     *               {@code false} to decline ({@code CLOSE_ACTIVITY_JOIN_REQUEST}).
+     *
+     * @throws IllegalStateException
+     *         If a connection was not made prior to invoking this method.
+     * @throws IllegalArgumentException
+     *         If {@code user} is {@code null}.
+     */
+    public void respondToJoinRequest(User user, boolean accept)
+    {
+        respondToJoinRequest(user, accept, null);
+    }
+
+    /**
+     * Responds to an incoming {@link Event#ACTIVITY_JOIN_REQUEST} from the specified {@link User}.
+     *
+     * @param user The {@link User} who requested to join.
+     * @param accept {@code true} to accept ({@code SEND_ACTIVITY_JOIN_INVITE}),
+     *               {@code false} to decline ({@code CLOSE_ACTIVITY_JOIN_REQUEST}).
+     * @param callback A {@link Callback} to handle success or error.
+     *
+     * @throws IllegalStateException
+     *         If a connection was not made prior to invoking this method.
+     * @throws IllegalArgumentException
+     *         If {@code user} is {@code null}.
+     */
+    public void respondToJoinRequest(User user, boolean accept, Callback callback)
+    {
+        checkConnected(true);
+        if(user == null)
+            throw new IllegalArgumentException("User cannot be null!");
+        String cmd = accept ? "SEND_ACTIVITY_JOIN_INVITE" : "CLOSE_ACTIVITY_JOIN_REQUEST";
+        LOGGER.debug(String.format("Responding to join request from %s with %s", user, cmd));
+        pipe.send(OpCode.FRAME, new JSONObject()
+                            .put("cmd", cmd)
+                            .put("args", new JSONObject().put("user_id", user.getId())), callback);
+    }
+
+    /**
      * Gets the IPCClient's current {@link PipeStatus}.
      *
      * @return The IPCClient's current {@link PipeStatus}.
@@ -231,16 +522,18 @@ public final class IPCClient implements Closeable
 
     /**
      * Attempts to close an open connection to Discord.<br>
-     * This can be reopened with another call to {@link #connect(DiscordBuild...)}.
-     *
-     * @throws IllegalStateException
-     *         If a connection was not made prior to invoking
-     *         this method.
+     * This can be reopened with another call to {@link #connect(DiscordBuild...)}.<br>
+     * If the client is already closed or not connected, this method does nothing.
      */
     @Override
     public void close()
     {
-        checkConnected(true);
+        reconnectBackoff.reset();
+        nextReconnectTime = 0L;
+        clearPresenceState(true);
+
+        if(pipe == null || getStatus() == PipeStatus.CLOSED)
+            return;
 
         try {
             pipe.close();
@@ -271,13 +564,26 @@ public final class IPCClient implements Closeable
     }
 
     /**
+     * Gets the currently logged-in Discord {@link User} reported in the IPC handshake,
+     * or {@code null} if not connected or unavailable.
+     *
+     * @return The connected {@link User}, or {@code null}.
+     */
+    public User getCurrentUser()
+    {
+        if (pipe == null) return null;
+
+        return pipe.getCurrentUser();
+    }
+
+    /**
      * Constants representing events that can be subscribed to
      * using {@link #subscribe(Event)}.<p>
      *
      * Each event corresponds to a different function as a
      * component of the Rich Presence.<br>
      * A full breakdown of each is available
-     * <a href=https://discordapp.com/developers/docs/rich-presence/how-to>here</a>.
+     * <a href="https://discord.com/developers/docs/rich-presence/how-to">here</a>.
      */
     public enum Event
     {
@@ -343,25 +649,42 @@ public final class IPCClient implements Closeable
      */
     private void startReading()
     {
-        readThread = new Thread(() -> {
+        readThread = threadFactory.newThread(() -> {
             try
             {
                 Packet p;
                 while((p = pipe.read()).getOp() != OpCode.CLOSE)
                 {
+                    if(p.getOp() == OpCode.PING)
+                    {
+                        JSONObject pongData = p.getJson() != null ? new JSONObject(p.getJson().toString()) : new JSONObject();
+                        pipe.send(OpCode.PONG, pongData, null);
+                        continue;
+                    }
                     JSONObject json = p.getJson();
                     Event event = Event.of(json.optString("evt", null));
                     String nonce = json.optString("nonce", null);
                     switch(event)
                     {
                         case NULL:
-                            if(nonce != null && callbacks.containsKey(nonce))
-                                callbacks.remove(nonce).succeed(p);
+                            if(nonce != null)
+                            {
+                                Callback cb = callbacks.remove(nonce);
+                                if(cb != null)
+                                    cb.succeed(p);
+                            }
                             break;
                             
                         case ERROR:
-                            if(nonce != null && callbacks.containsKey(nonce))
-                                callbacks.remove(nonce).fail(json.getJSONObject("data").optString("message", null));
+                            if(nonce != null)
+                            {
+                                Callback cb = callbacks.remove(nonce);
+                                if(cb != null)
+                                {
+                                    JSONObject data = json.optJSONObject("data");
+                                    cb.fail(data != null ? data.optString("message", null) : null);
+                                }
+                            }
                             break;
                             
                         case ACTIVITY_JOIN:
@@ -400,6 +723,7 @@ public final class IPCClient implements Closeable
                                     JSONObject u = data.getJSONObject("user");
                                     User user = new User(
                                         u.getString("username"),
+                                        u.optString("global_name", null),
                                         u.optString("discriminator", "0"),
                                         Long.parseLong(u.getString("id")),
                                         u.optString("avatar", null)
@@ -415,6 +739,7 @@ public final class IPCClient implements Closeable
                     }
                 }
                 pipe.setStatus(PipeStatus.DISCONNECTED);
+                clearPresenceState(false);
                 if(listener != null)
                     listener.onClose(this, p.getJson());
             }
@@ -429,13 +754,14 @@ public final class IPCClient implements Closeable
                 }
 
                 pipe.setStatus(PipeStatus.DISCONNECTED);
+                clearPresenceState(false);
+                nextReconnectTime = System.currentTimeMillis() + reconnectBackoff.nextDelay();
                 if(listener != null)
                     listener.onDisconnect(this, ex);
             }
         });
 
         LOGGER.debug("Starting IPCClient reading thread!");
-        readThread.setName("IPCClient-ReadThread");
         readThread.start();
     }
     

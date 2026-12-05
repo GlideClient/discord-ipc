@@ -21,6 +21,7 @@ import com.jagrosh.discordipc.IPCListener;
 import com.jagrosh.discordipc.entities.Callback;
 import com.jagrosh.discordipc.entities.DiscordBuild;
 import com.jagrosh.discordipc.entities.Packet;
+import com.jagrosh.discordipc.entities.User;
 import com.jagrosh.discordipc.exceptions.NoDiscordClientException;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -28,28 +29,40 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 
 public abstract class Pipe {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(Pipe.class);
     private static final int VERSION = 1;
+    // Cap incoming IPC frame payloads to guard against OOM/NegativeArraySizeException on desynced streams.
+    // Real Discord RPC frames are typically a few KB; increase if Discord ever introduces larger IPC payloads.
+    protected static final int MAX_FRAME_SIZE = 1024 * 1024;
     private static final boolean IS_ON_WINDOWS = System.getProperty("os.name").toLowerCase().contains("win");
-    private static final String[] UNIX_SUBPATHS = {"", "/app/com.discordapp.Discord", "/snap.discord"};
+    private static final boolean IS_ON_LINUX = System.getProperty("os.name").toLowerCase().contains("linux");
+    private static final String[] LINUX_SUBPATHS = {
+        "",
+        "/app/com.discordapp.Discord",
+        "/app/com.discordapp.DiscordCanary",
+        "/app/com.discordapp.DiscordPTB",
+        "/snap.discord"
+    };
     volatile PipeStatus status = PipeStatus.CONNECTING;
     IPCListener listener;
     private DiscordBuild build;
+    private User currentUser;
     final IPCClient ipcClient;
-    private final HashMap<String,Callback> callbacks;
+    private final Map<String,Callback> callbacks;
+    private final Object writeLock = new Object();
 
-    Pipe(IPCClient ipcClient, HashMap<String, Callback> callbacks)
+    Pipe(IPCClient ipcClient, Map<String, Callback> callbacks)
     {
         this.ipcClient = ipcClient;
         this.callbacks = callbacks;
     }
 
-    public static Pipe openPipe(IPCClient ipcClient, long clientId, HashMap<String,Callback> callbacks,
+    public static Pipe openPipe(IPCClient ipcClient, long clientId, Map<String,Callback> callbacks,
                                 DiscordBuild... preferredOrder) throws NoDiscordClientException
     {
 
@@ -60,7 +73,7 @@ public abstract class Pipe {
 
         // store some files so we can get the preferred client
         Pipe[] open = new Pipe[DiscordBuild.values().length];
-        String[] subpaths = IS_ON_WINDOWS ? new String[]{""} : UNIX_SUBPATHS;
+        String[] subpaths = IS_ON_LINUX ? LINUX_SUBPATHS : new String[]{""};
         pipeSearch:
         for(int i = 0; i < 10; i++)
         {
@@ -85,6 +98,27 @@ public abstract class Pipe {
                     JSONObject config = data.optJSONObject("config");
                     String apiEndpoint = config != null ? config.optString("api_endpoint", null) : null;
                     pipe.build = DiscordBuild.from(apiEndpoint);
+
+                    JSONObject userObj = data.optJSONObject("user");
+                    if(userObj != null)
+                    {
+                        String idStr = userObj.optString("id", null);
+                        String username = userObj.optString("username", null);
+                        if(idStr != null && username != null)
+                        {
+                            try
+                            {
+                                pipe.currentUser = new User(
+                                        username,
+                                        userObj.optString("global_name", null),
+                                        userObj.optString("discriminator", "0"),
+                                        Long.parseLong(idStr),
+                                        userObj.optString("avatar", null)
+                                );
+                            }
+                            catch(NumberFormatException ignored) {}
+                        }
+                    }
 
                     LOGGER.debug(String.format("Found a valid client (%s) with packet: %s", pipe.build.name(), p.toString()));
                     // we're done if we found our first choice
@@ -169,7 +203,7 @@ public abstract class Pipe {
         return pipe;
     }
 
-    private static Pipe createPipe(IPCClient ipcClient, HashMap<String, Callback> callbacks, String location) {
+    private static Pipe createPipe(IPCClient ipcClient, Map<String, Callback> callbacks, String location) {
         String osName = System.getProperty("os.name").toLowerCase();
 
         if (osName.contains("win"))
@@ -203,7 +237,10 @@ public abstract class Pipe {
             Packet p = new Packet(op, data.put("nonce",nonce));
             if(callback!=null && !callback.isEmpty())
                 callbacks.put(nonce, callback);
-            write(p.toBytes());
+            synchronized(writeLock)
+            {
+                write(p.toBytes());
+            }
             LOGGER.debug(String.format("Sent packet: %s", p.toString()));
             if(listener != null)
                 listener.onPacketSent(ipcClient, p);
@@ -212,6 +249,12 @@ public abstract class Pipe {
         {
             LOGGER.error("Encountered an IOException while sending a packet and disconnected!");
             status = PipeStatus.DISCONNECTED;
+            if(op != Packet.OpCode.CLOSE)
+            {
+                try {
+                    close();
+                } catch(IOException ignored) {}
+            }
         }
     }
 
@@ -229,6 +272,27 @@ public abstract class Pipe {
     public abstract Packet read() throws IOException, JSONException;
 
     public abstract void write(byte[] b) throws IOException;
+
+    /**
+     * Validates an incoming IPC frame header before allocating the payload buffer.
+     * Converts invalid opcodes or out-of-range lengths (e.g. from a desynced stream)
+     * into a clean {@link IOException} instead of {@link ArrayIndexOutOfBoundsException},
+     * {@link NegativeArraySizeException}, or {@link OutOfMemoryError}.
+     *
+     * @param opCodeInt Raw opcode integer from the 8-byte frame header.
+     * @param len       Raw payload length from the 8-byte frame header.
+     * @return The validated {@link Packet.OpCode}.
+     * @throws IOException If the opcode is unknown or {@code len} is negative / exceeds {@link #MAX_FRAME_SIZE}.
+     */
+    protected static Packet.OpCode validateFrameHeader(int opCodeInt, int len) throws IOException
+    {
+        Packet.OpCode[] values = Packet.OpCode.values();
+        if(opCodeInt < 0 || opCodeInt >= values.length)
+            throw new IOException("Invalid IPC opcode: " + opCodeInt);
+        if(len < 0 || len > MAX_FRAME_SIZE)
+            throw new IOException("Invalid IPC frame length: " + len);
+        return values[opCodeInt];
+    }
 
     /**
      * Generates a nonce.
@@ -260,6 +324,11 @@ public abstract class Pipe {
     public DiscordBuild getDiscordBuild()
     {
         return build;
+    }
+
+    public User getCurrentUser()
+    {
+        return currentUser;
     }
 
     // a list of system property keys to get IPC file from different unix systems.

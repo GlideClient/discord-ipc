@@ -31,7 +31,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
-import java.util.HashMap;
+import java.util.Map;
 
 public class UnixPipe extends Pipe
 {
@@ -41,7 +41,7 @@ public class UnixPipe extends Pipe
     private final DataInputStream in;
     private final OutputStream out;
 
-    UnixPipe(IPCClient ipcClient, HashMap<String, Callback> callbacks, String location) throws IOException
+    UnixPipe(IPCClient ipcClient, Map<String, Callback> callbacks, String location) throws IOException
     {
         super(ipcClient, callbacks);
 
@@ -70,14 +70,14 @@ public class UnixPipe extends Pipe
         if(status == PipeStatus.CLOSED)
             return new Packet(Packet.OpCode.CLOSE, null);
 
-        int opCodeInt;
-        int len;
+        Packet.OpCode op;
         byte[] d;
         try
         {
             // Read the op and length. Both are signed ints
-            opCodeInt = Integer.reverseBytes(in.readInt());
-            len = Integer.reverseBytes(in.readInt());
+            int opCodeInt = Integer.reverseBytes(in.readInt());
+            int len = Integer.reverseBytes(in.readInt());
+            op = validateFrameHeader(opCodeInt, len);
             d = new byte[len];
             in.readFully(d);
         }
@@ -88,7 +88,6 @@ public class UnixPipe extends Pipe
             throw ex;
         }
 
-        Packet.OpCode op = Packet.OpCode.values()[opCodeInt];
         Packet p = new Packet(op, new JSONObject(new String(d, StandardCharsets.UTF_8)));
         LOGGER.debug(String.format("Received packet: %s", p.toString()));
         if(listener != null)
@@ -107,9 +106,16 @@ public class UnixPipe extends Pipe
     public void close() throws IOException
     {
         LOGGER.debug("Closing IPC pipe...");
-        status = PipeStatus.CLOSING;
-        send(Packet.OpCode.CLOSE, new JSONObject(), null);
-        status = PipeStatus.CLOSED;
+        if(status == PipeStatus.CONNECTED)
+        {
+            status = PipeStatus.CLOSING;
+            send(Packet.OpCode.CLOSE, new JSONObject(), null);
+            status = PipeStatus.CLOSED;
+        }
+        else if(status != PipeStatus.DISCONNECTED)
+        {
+            status = PipeStatus.CLOSED;
+        }
         socket.close();
     }
 }

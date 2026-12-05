@@ -1,16 +1,33 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
-    <groupId>com.jagrosh</groupId>
-    <artifactId>DiscordIPC</artifactId>
-    <version>0.4</version>
+    <groupId>com.glideclient</groupId>
+    <artifactId>discord-ipc</artifactId>
+    <version>1.0.0</version>
     <packaging>jar</packaging>
+
+    <name>GlideClient DiscordIPC</name>
+    <description>Maintained Java 8 fork of jagrosh/DiscordIPC for local Discord Rich Presence IPC.</description>
+    <url>https://github.com/GlideClient/discord-ipc</url>
+
+    <licenses>
+        <license>
+            <name>Apache License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+        </license>
+    </licenses>
+
+    <scm>
+        <connection>scm:git:git://github.com/GlideClient/discord-ipc.git</connection>
+        <developerConnection>scm:git:ssh://github.com:GlideClient/discord-ipc.git</developerConnection>
+        <url>https://github.com/GlideClient/discord-ipc</url>
+    </scm>
     
     <dependencies>
         <dependency>
             <groupId>org.json</groupId>
             <artifactId>json</artifactId>
-            <version>20231013</version>
+            <version>20240303</version>
         </dependency>
         <dependency>
             <groupId>org.slf4j</groupId>
@@ -48,6 +65,9 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-javadoc-plugin</artifactId>
                 <version>3.6.0</version>
+                <configuration>
+                    <doclint>none</doclint>
+                </configuration>
                 <executions>
                     <execution>
                         <id>attach-javadocs</id>
@@ -65,5 +85,4 @@
         <maven.compiler.source>1.8</maven.compiler.source>
         <maven.compiler.target>1.8</maven.compiler.target>
     </properties>
-    <name>DiscordIPC</name>
 </project>

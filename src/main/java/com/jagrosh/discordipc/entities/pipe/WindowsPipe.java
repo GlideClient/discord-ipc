@@ -28,7 +28,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
+import java.util.Map;
 
 public class WindowsPipe extends Pipe
 {
@@ -37,7 +37,7 @@ public class WindowsPipe extends Pipe
 
     private final RandomAccessFile file;
 
-    WindowsPipe(IPCClient ipcClient, HashMap<String, Callback> callbacks, String location)
+    WindowsPipe(IPCClient ipcClient, Map<String, Callback> callbacks, String location)
     {
         super(ipcClient, callbacks);
         try {
@@ -86,8 +86,9 @@ public class WindowsPipe extends Pipe
         byte[] d;
         try
         {
-            op = Packet.OpCode.values()[Integer.reverseBytes(file.readInt())];
+            int opCodeInt = Integer.reverseBytes(file.readInt());
             int len = Integer.reverseBytes(file.readInt());
+            op = validateFrameHeader(opCodeInt, len);
             d = new byte[len];
             file.readFully(d);
         }
@@ -107,9 +108,16 @@ public class WindowsPipe extends Pipe
     @Override
     public void close() throws IOException {
         LOGGER.debug("Closing IPC pipe...");
-        status = PipeStatus.CLOSING;
-        send(Packet.OpCode.CLOSE, new JSONObject(), null);
-        status = PipeStatus.CLOSED;
+        if(status == PipeStatus.CONNECTED)
+        {
+            status = PipeStatus.CLOSING;
+            send(Packet.OpCode.CLOSE, new JSONObject(), null);
+            status = PipeStatus.CLOSED;
+        }
+        else if(status != PipeStatus.DISCONNECTED)
+        {
+            status = PipeStatus.CLOSED;
+        }
         file.close();
     }
 

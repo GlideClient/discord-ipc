@@ -15,6 +15,9 @@
  */
 package com.jagrosh.discordipc.entities;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * A encapsulation of a Discord User's data provided when a
  * {@link com.jagrosh.discordipc.IPCListener IPCListener} fires
@@ -25,7 +28,9 @@ package com.jagrosh.discordipc.entities;
  */
 public class User
 {
+    private static final Logger LOGGER = LoggerFactory.getLogger(User.class);
     private final String name;
+    private final String globalName;
     private final String discriminator;
     private final long id;
     private final String avatar;
@@ -40,7 +45,22 @@ public class User
      */
     public User(String name, String discriminator, long id, String avatar)
     {
+        this(name, null, discriminator, id, avatar);
+    }
+
+    /**
+     * Constructs a new {@link User}.<br>
+     * Only implemented internally.
+     * @param name user's username
+     * @param globalName user's global display name, or {@code null} if not set
+     * @param discriminator user's discrim (or {@code "0"} for Pomelo accounts)
+     * @param id user's id
+     * @param avatar user's avatar hash, or {@code null} if they have no avatar
+     */
+    public User(String name, String globalName, String discriminator, long id, String avatar)
+    {
         this.name = name;
+        this.globalName = globalName;
         this.discriminator = discriminator;
         this.id = id;
         this.avatar = avatar;
@@ -54,6 +74,26 @@ public class User
     public String getName()
     {
         return name;
+    }
+
+    /**
+     * Gets the Users global display name, or {@code null} if not set.
+     *
+     * @return The Users global display name, or {@code null}.
+     */
+    public String getGlobalName()
+    {
+        return globalName;
+    }
+
+    /**
+     * Gets the Users global display name if set and non-empty, otherwise falls back to {@link #getName()}.
+     *
+     * @return The Users effective display name.
+     */
+    public String getEffectiveName()
+    {
+        return (globalName != null && !globalName.isEmpty()) ? globalName : name;
     }
 
     /**
@@ -108,39 +148,60 @@ public class User
     }
 
     /**
+     * Gets the Users {@link DefaultAvatar} index ({@code 0-5} for modern accounts, {@code 0-4} for legacy discriminators).
+     *
+     * @return The Users default avatar index.
+     */
+    private int getDefaultAvatarIndex()
+    {
+        if("0".equals(getDiscriminator()))
+            return (int) ((getIdLong() >>> 22) % DefaultAvatar.values().length);
+        return Integer.parseInt(getDiscriminator()) % 5;
+    }
+
+    /**
      * Gets the Users {@link DefaultAvatar} avatar ID.
      *
      * @return The Users {@link DefaultAvatar} avatar ID.
      */
     public String getDefaultAvatarId()
     {
-        int index;
-        if("0".equals(getDiscriminator()))
-            index = (int) ((getIdLong() >>> 22) % DefaultAvatar.values().length);
-        else
-            index = Integer.parseInt(getDiscriminator()) % 5;
-        return DefaultAvatar.values()[index].toString();
+        return DefaultAvatar.values()[getDefaultAvatarIndex()].toString();
     }
 
     /**
      * Gets the Users {@link DefaultAvatar} avatar URL.
      *
-     * @return The Users {@link DefaultAvatar} avatar URL.
+     * @return Always {@code null}; use {@link #getEmbedAvatarUrl()} instead.
+     * @deprecated Legacy {@code discordapp.com/assets/<hash>.png} default avatar URLs are deprecated.
+     *             Use {@link #getEmbedAvatarUrl()} instead.
      */
+    @Deprecated
     public String getDefaultAvatarUrl()
     {
-        return "https://discordapp.com/assets/" + getDefaultAvatarId() + ".png";
+        LOGGER.error("User#getDefaultAvatarUrl() is deprecated and uses legacy Discord asset URLs; use User#getEmbedAvatarUrl() instead.");
+        return null;
     }
 
     /**
-     * Gets the Users avatar URL, or their {@link DefaultAvatar} avatar URL if they
+     * Gets the Users default Discord embed avatar URL ({@code https://cdn.discordapp.com/embed/avatars/<index>.png}).
+     *
+     * @return The Users default embed avatar URL.
+     */
+    public String getEmbedAvatarUrl()
+    {
+        return "https://cdn.discordapp.com/embed/avatars/" + getDefaultAvatarIndex() + ".png";
+    }
+
+    /**
+     * Gets the Users avatar URL, or their {@link #getEmbedAvatarUrl()} if they
      * do not have a custom avatar set on their account.
      *
      * @return The Users effective avatar URL.
      */
     public String getEffectiveAvatarUrl()
     {
-        return getAvatarUrl() == null ? getDefaultAvatarUrl() : getAvatarUrl();
+        return getAvatarUrl() == null ? getEmbedAvatarUrl() : getAvatarUrl();
     }
 
     /**

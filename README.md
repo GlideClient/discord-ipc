@@ -1,82 +1,79 @@
-[version]: https://api.bintray.com/packages/jagrosh/maven/DiscordIPC/images/download.svg
-[download]: https://bintray.com/jagrosh/maven/DiscordIPC/_latestVersion
+[jitpack]: https://jitpack.io/v/GlideClient/discord-ipc.svg
+[jitpack-link]: https://jitpack.io/#GlideClient/discord-ipc
 [license]: https://img.shields.io/badge/License-Apache%202.0-lightgrey.svg
 
-[ ![version][] ][download]
-[ ![license][] ](https://github.com/jagrosh/DiscordIPC/tree/master/LICENSE)
+[ ![jitpack][] ][jitpack-link]
+[ ![license][] ](https://github.com/GlideClient/discord-ipc/blob/master/LICENSE)
 
-# DiscordIPC
+# DiscordIPC (GlideClient Fork)
 
-Connect locally to the Discord client using IPC for a subset of RPC features like Rich Presence and Activity Join/Spectate
+Maintained Java 8 fork of [jagrosh/DiscordIPC](https://github.com/jagrosh/DiscordIPC) maintained by [GlideClient](https://glideclient.com).
 
+Connect locally to the Discord desktop client using IPC for Rich Presence and Activity Join/Spectate features.
 
-# Features
+## Features
 
-- Setting Rich Presence
-- Listen for Join, Spectate, and Join-Request events
-- Detect and specify priority for client build (Stable, PTB, Canary)
-- 100% Java
+- Setting Rich Presence (including custom buttons, `ActivityType`, `StatusDisplayType`, `PartyPrivacy`, clickable `details_url` / `state_url` / `large_url` / `small_url`, external image URLs, and `invite_cover_image`)
+- Coalescing 5-per-20s Rich Presence rate-limiting & duplicate-update skipping
+- Listen for Join, Spectate, and Join-Request events (plus `respondToJoinRequest`)
+- Exponential-backoff reconnect handling (with `forceConnect()` to retry immediately)
+- Detect and specify priority for client build (Stable, PTB, Canary) across Windows (`\\.\pipe\`), macOS, and Linux (including Flatpak & Snap)
+- Current connected `User` lookup (`getCurrentUser()`, `globalName`, Pomelo avatar support)
+- Java 8 compatible
 
+## Getting Started (JitPack)
 
-# Getting Started
-
-First you'll need to add this project as a dependency. If you're using maven:
-```xml
-  <dependency>
-    <groupId>com.jagrosh</groupId>
-    <artifactId>DiscordIPC</artifactId>
-    <version>LATEST</version>
-  </dependency>
-```
-```xml
-  <repository>
-    <id>central</id>
-    <name>bintray</name>
-    <url>http://jcenter.bintray.com</url>
-  </repository>
-```
-With gradle:
+### Gradle
 ```groovy
-dependencies {
-    compile 'com.jagrosh:DiscordIPC:LATEST'
+repositories {
+    maven { url 'https://jitpack.io' }
 }
 
-repositories {
-    jcenter()
+dependencies {
+    implementation 'com.github.GlideClient:discord-ipc:TAG'
 }
 ```
 
-# Example
+### Maven
+```xml
+<repositories>
+    <repository>
+        <id>jitpack.io</id>
+        <url>https://jitpack.io</url>
+    </repository>
+</repositories>
 
-Quick example, assuming you already have a GUI application
+<dependency>
+    <groupId>com.github.GlideClient</groupId>
+    <artifactId>discord-ipc</artifactId>
+    <version>TAG</version>
+</dependency>
+```
+
+> **Note for shaded/fat JARs:** Do not relocate `org.newsclub.net.unix` (`junixsocket`), as JNI native symbol resolution depends on the original package name.
+
+## Example
+
 ```java
 IPCClient client = new IPCClient(345229890980937739L);
-client.setListener(new IPCListener(){
+client.setListener(new IPCListener() {
     @Override
-    public void onReady(IPCClient client)
-    {
-        RichPresence.Builder builder = new RichPresence.Builder();
-        builder.setState("West of House")
-            .setDetails("Frustration level: Over 9000")
+    public void onReady(IPCClient client) {
+        RichPresence presence = new RichPresence.Builder()
+            .setActivityType(ActivityType.PLAYING)
+            .setStatusDisplayType(StatusDisplayType.NAME)
+            .setDetails("In Lobby")
+            .setState("Playing Solo")
             .setStartTimestamp(OffsetDateTime.now())
-            .setLargeImage("canary-large", "Discord Canary")
-            .setSmallImage("ptb-small", "Discord PTB")
-            .setParty("party1234", 1, 6)
-            .setMatchSecret("xyzzy")
-            .setJoinSecret("join")
-            .setSpectateSecret("look");
-        client.sendRichPresence(builder.build());
+            .setLargeImage("logo", "GlideClient", "https://glideclient.com")
+            .setButton1("Website", "https://glideclient.com")
+            .build();
+        client.sendRichPresence(presence);
     }
 });
 client.connect();
 ```
 
-### Other Examples
-* [Monster Hunter Gathering Hall App](https://github.com/MHGatheringHall/App) - App for displaying in-game info for a non-PC game series
+## License & Attribution
 
-
-# Official Discord-RPC Bindings
-
-The official RPC bindings can be found here: https://github.com/discordapp/discord-rpc
-
-A Java wrapper for the official bindings is available here: https://github.com/MinnDevelopment/Java-DiscordRPC
+Originally created by John Grosh ([jagrosh/DiscordIPC](https://github.com/jagrosh/DiscordIPC)) and licensed under the [Apache License 2.0](LICENSE).

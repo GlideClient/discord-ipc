@@ -30,4 +30,14 @@ import com.jagrosh.discordipc.entities.DiscordBuild;
 public class NoDiscordClientException extends Exception
 {
     private static final long serialVersionUID = 1L;
+
+    public NoDiscordClientException()
+    {
+        super();
+    }
+
+    public NoDiscordClientException(String message)
+    {
+        super(message);
+    }
 }
